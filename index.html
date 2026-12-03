@@ -1,0 +1,1657 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>営業プロセス・KPI管理ダッシュボード（個人管理・週次進捗版）</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Hiragino Sans", Meiryo, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    input[type="number"]::-webkit-inner-spin-button,
+    input[type="number"]::-webkit-outer-spin-button {
+      opacity: 1;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useRef } = React;
+
+    // ---------------------------------------------------------
+    // 定数・プロセス定義
+    // ---------------------------------------------------------
+    const STORAGE_KEY = "sales_kpi_dashboard_simple_v1";
+
+    const PROCESSES = [
+      { key: "calls", label: "コール数", unit: "件", short: "コール" },
+      { key: "appos", label: "アポ数", unit: "件", short: "アポ" },
+      { key: "hearings", label: "ヒアリング数", unit: "件", short: "ヒアリング" },
+      { key: "proposals", label: "提案数", unit: "件", short: "提案" },
+      { key: "orders", label: "受注社数", unit: "社", short: "受注" },
+      { key: "grossProfit", label: "受注粗利", unit: "万円", short: "粗利" },
+    ];
+
+    const WEEKS = [
+      { week: 1, label: "第1週", daysRange: "1〜5営業日" },
+      { week: 2, label: "第2週", daysRange: "6〜10営業日" },
+      { week: 3, label: "第3週", daysRange: "11〜15営業日" },
+      { week: 4, label: "第4週", daysRange: "16〜20営業日" },
+      { week: 5, label: "第5週", daysRange: "21〜22営業日" },
+    ];
+
+    const DAYS_IN_MONTH = Array.from({ length: 22 }, (_, i) => {
+      const day = i + 1;
+      const week = Math.min(5, Math.ceil(day / 5));
+      const weekdays = ["月", "火", "水", "木", "金"];
+      const weekday = weekdays[i % 5];
+      return { day, week, label: `${day}日目 (${weekday})` };
+    });
+
+    // ---------------------------------------------------------
+    // 初期サンプルデータ生成
+    // ---------------------------------------------------------
+    function createInitialData() {
+      const memberConfigs = [
+        { id: "m1", name: "佐藤 健太", role: "リーダー", mult: 1.2 },
+        { id: "m2", name: "鈴木 美咲", role: "シニア営業", mult: 1.1 },
+        { id: "m3", name: "高橋 翔太", role: "営業", mult: 1.0 },
+        { id: "m4", name: "田中 愛子", role: "営業", mult: 1.0 },
+        { id: "m5", name: "伊藤 大輔", role: "営業", mult: 0.9 },
+        { id: "m6", name: "渡辺 結衣", role: "新人営業", mult: 0.85 },
+        { id: "m7", name: "山本 拓海", role: "新人営業", mult: 0.85 },
+      ];
+
+      const baseMonthlyTarget = {
+        calls: 600,
+        appos: 18,
+        hearings: 14,
+        proposals: 10,
+        orders: 4,
+        grossProfit: 320,
+      };
+
+      const members = memberConfigs.map((cfg, idx) => {
+        const monthlyTarget = {};
+        PROCESSES.forEach((p) => {
+          monthlyTarget[p.key] = Math.round(baseMonthlyTarget[p.key] * cfg.mult);
+        });
+
+        // 週次目標 (1〜4週は均等配分、5週は端数調整)
+        const weeklyTargets = {};
+        [1, 2, 3, 4, 5].forEach((w) => {
+          weeklyTargets[w] = {};
+          PROCESSES.forEach((p) => {
+            if (w <= 4) {
+              weeklyTargets[w][p.key] = Math.round((monthlyTarget[p.key] * 0.23) * 10) / 10;
+              if (p.key !== "grossProfit") weeklyTargets[w][p.key] = Math.round(weeklyTargets[w][p.key]);
+            } else {
+              const sum4 = [1, 2, 3, 4].reduce((acc, wk) => acc + weeklyTargets[wk][p.key], 0);
+              weeklyTargets[w][p.key] = Math.max(0, Math.round((monthlyTarget[p.key] - sum4) * 10) / 10);
+            }
+          });
+        });
+
+        // サンプル日次実績 (第1週〜第3週途中まで入力済み)
+        const paceMap = [1.05, 1.02, 0.88, 0.96, 0.72, 0.65, 0.82];
+        const pace = paceMap[idx] || 0.9;
+
+        const dailyActuals = {};
+        DAYS_IN_MONTH.forEach(({ day }) => {
+          if (day <= 14) {
+            const dailyBaseCalls = Math.round((monthlyTarget.calls / 22) * pace + ((day + idx) % 5 - 2));
+            const appos = (day + idx) % 3 === 0 && pace > 0.7 ? 1 : (day % 4 === 0 ? 1 : 0);
+            const hearings = appos > 0 && (day + idx) % 2 === 0 ? 1 : 0;
+            const proposals = day % 5 === 0 && pace >= 0.85 ? 1 : 0;
+            const orders = (day === 9 || day === 14) && pace >= 0.8 ? 1 : 0;
+            const grossProfit = orders > 0 ? Math.round(monthlyTarget.grossProfit / Math.max(1, monthlyTarget.orders)) : 0;
+
+            dailyActuals[day] = {
+              calls: Math.max(0, dailyBaseCalls),
+              appos,
+              hearings,
+              proposals,
+              orders,
+              grossProfit,
+            };
+          } else {
+            dailyActuals[day] = {
+              calls: 0,
+              appos: 0,
+              hearings: 0,
+              proposals: 0,
+              orders: 0,
+              grossProfit: 0,
+            };
+          }
+        });
+
+        return {
+          id: cfg.id,
+          name: cfg.name,
+          role: cfg.role,
+          monthlyTarget,
+          weeklyTargets,
+          dailyActuals,
+        };
+      });
+
+      const knowledge = [
+        {
+          id: "k1",
+          type: "good",
+          author: "佐藤 健太",
+          stage: "テレアポ",
+          title: "受付突破：「今期のコスト見直し担当部署」ではなく「〇〇様はお戻りでしょうか」と指名風に通す",
+          detail: "事前にHPで役員・部長名を確認し、フルネームで取り次ぎ依頼すると受付突破率が22%→38%に向上しました。",
+          date: "第2週 木曜",
+          likes: 5,
+        },
+        {
+          id: "k2",
+          type: "bad",
+          author: "伊藤 大輔",
+          stage: "テレアポ",
+          title: "冒頭でサービス説明を30秒以上話すと即断られる",
+          detail: "機能説明を早口で話してしまい「今は結構です」と切られるケースが多発。15秒以内で相手の課題質問に入るべき。",
+          date: "第2週 金曜",
+          likes: 4,
+        },
+        {
+          id: "k3",
+          type: "good",
+          author: "鈴木 美咲",
+          stage: "ヒアリング・提案",
+          title: "アポ獲得直後の確認メールに「3分で読める事例PDF」を添付すると着席率がほぼ100%になる",
+          detail: "リスケや無断キャンセル防止に効果的。商談冒頭のアイスブレイクもスムーズになります。",
+          date: "第3週 月曜",
+          likes: 6,
+        },
+        {
+          id: "k4",
+          type: "bad",
+          author: "渡辺 結衣",
+          stage: "テレアポ",
+          title: "午前10時〜11時の架電が集中し、午後14時〜16時の決裁者直通時間帯の架電数が減っていた",
+          detail: "午後は事務作業に時間を取られコール数が伸び悩み。14:00〜15:30をチーム全員の集中コールタイムにしたい。",
+          date: "第3週 火曜",
+          likes: 3,
+        },
+      ];
+
+      return {
+        monthLabel: "2026年12月",
+        currentWeekFocus: 3,
+        members,
+        knowledge,
+        weeklyReviewNotes: {
+          1: "第1週は立ち上がり良好。全員コール数の初速は目標達成。",
+          2: "第2週からアポ〜ヒアリングの歩留まりに個人差が出始めている。受付突破トークを全体展開。",
+          3: "",
+          4: "",
+          5: "",
+        },
+      };
+    }
+
+    // ---------------------------------------------------------
+    // 計算ヘルパー関数
+    // ---------------------------------------------------------
+    function emptyMetrics() {
+      return { calls: 0, appos: 0, hearings: 0, proposals: 0, orders: 0, grossProfit: 0 };
+    }
+
+    function addMetrics(a, b) {
+      const res = {};
+      PROCESSES.forEach((p) => {
+        res[p.key] = Math.round(((Number(a[p.key]) || 0) + (Number(b[p.key]) || 0)) * 100) / 100;
+      });
+      return res;
+    }
+
+    function getMemberWeeklyActual(member, weekNum) {
+      const res = emptyMetrics();
+      DAYS_IN_MONTH.filter((d) => d.week === weekNum).forEach(({ day }) => {
+        const dAct = member.dailyActuals[day] || emptyMetrics();
+        PROCESSES.forEach((p) => {
+          res[p.key] += Number(dAct[p.key]) || 0;
+        });
+      });
+      PROCESSES.forEach((p) => {
+        res[p.key] = Math.round(res[p.key] * 100) / 100;
+      });
+      return res;
+    }
+
+    function getMemberMonthlyActual(member) {
+      let res = emptyMetrics();
+      [1, 2, 3, 4, 5].forEach((w) => {
+        res = addMetrics(res, getMemberWeeklyActual(member, w));
+      });
+      return res;
+    }
+
+    function getMemberCumulativeUntilWeek(member, maxWeek) {
+      let actual = emptyMetrics();
+      let target = emptyMetrics();
+      for (let w = 1; w <= maxWeek; w++) {
+        actual = addMetrics(actual, getMemberWeeklyActual(member, w));
+        target = addMetrics(target, member.weeklyTargets[w] || emptyMetrics());
+      }
+      return { actual, target };
+    }
+
+    function calcRate(actual, target) {
+      if (!target || target <= 0) return actual > 0 ? 100 : 0;
+      return Math.round((actual / target) * 1000) / 10;
+    }
+
+    function formatNum(val) {
+      if (val === undefined || val === null || isNaN(val)) return "0";
+      return Number(val).toLocaleString("ja-JP", { maximumFractionDigits: 1 });
+    }
+
+    // ---------------------------------------------------------
+    // UIコンポーネント：達成率バッジ & プログレスバー
+    // ---------------------------------------------------------
+    function RateBadge({ rate }) {
+      let cls = "bg-emerald-100 text-emerald-800 border-emerald-200";
+      if (rate < 70) cls = "bg-rose-100 text-rose-800 border-rose-200";
+      else if (rate < 95) cls = "bg-amber-100 text-amber-800 border-amber-200";
+
+      return (
+        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border ${cls}`}>
+          {rate.toFixed(1)}%
+        </span>
+      );
+    }
+
+    function ProgressBar({ rate }) {
+      const clamped = Math.min(100, Math.max(0, rate));
+      let barColor = "bg-emerald-500";
+      if (rate < 70) barColor = "bg-rose-500";
+      else if (rate < 95) barColor = "bg-amber-500";
+
+      return (
+        <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+          <div className={`h-2 rounded-full transition-all duration-300 ${barColor}`} style={{ width: `${clamped}%` }} />
+        </div>
+      );
+    }
+
+    // ---------------------------------------------------------
+    // メインアプリケーション
+    // ---------------------------------------------------------
+    function App() {
+      const [data, setData] = useState(() => {
+        try {
+          const saved = localStorage.getItem(STORAGE_KEY);
+          if (saved) return JSON.parse(saved);
+        } catch (e) {
+          console.error(e);
+        }
+        return createInitialData();
+      });
+
+      const [activeTab, setActiveTab] = useState("team");
+      const [toastMsg, setToastMsg] = useState("");
+      const fileInputRef = useRef(null);
+
+      // ローカル自動保存
+      useEffect(() => {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        } catch (e) {
+          console.error(e);
+        }
+      }, [data]);
+
+      const showToast = (msg) => {
+        setToastMsg(msg);
+        setTimeout(() => setToastMsg(""), 3000);
+      };
+
+      // JSONバックアップ書き出し
+      const handleExportJson = () => {
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `sales_kpi_backup_${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast("バックアップファイルを保存しました");
+      };
+
+      // JSONバックアップ復元
+      const handleImportJson = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          try {
+            const parsed = JSON.parse(ev.target.result);
+            if (parsed && Array.isArray(parsed.members)) {
+              setData(parsed);
+              showToast("バックアップデータを復元しました");
+            } else {
+              alert("ファイル形式が正しくありません。");
+            }
+          } catch (err) {
+            alert("JSONの読み込みに失敗しました。");
+          }
+        };
+        reader.readAsText(file);
+        e.target.value = "";
+      };
+
+      // データ初期化
+      const handleResetData = () => {
+        if (window.confirm("すべての数値を初期サンプルデータに戻しますか？（現在の入力は消去されます）")) {
+          const fresh = createInitialData();
+          setData(fresh);
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+          showToast("初期データにリセットしました");
+        }
+      };
+
+      // チーム合算集計
+      const teamSummary = useMemo(() => {
+        const monthlyTarget = emptyMetrics();
+        const monthlyActual = emptyMetrics();
+
+        const memberRows = data.members.map((m) => {
+          const mAct = getMemberMonthlyActual(m);
+          PROCESSES.forEach((p) => {
+            monthlyTarget[p.key] += Number(m.monthlyTarget[p.key]) || 0;
+            monthlyActual[p.key] += Number(mAct[p.key]) || 0;
+          });
+          return {
+            member: m,
+            monthlyActual: mAct,
+          };
+        });
+
+        PROCESSES.forEach((p) => {
+          monthlyTarget[p.key] = Math.round(monthlyTarget[p.key] * 100) / 100;
+          monthlyActual[p.key] = Math.round(monthlyActual[p.key] * 100) / 100;
+        });
+
+        return { monthlyTarget, monthlyActual, memberRows };
+      }, [data.members]);
+
+      // メンバー更新ハンドラ
+      const updateMember = (memberId, updater) => {
+        setData((prev) => ({
+          ...prev,
+          members: prev.members.map((m) => (m.id === memberId ? updater(m) : m)),
+        }));
+      };
+
+      return (
+        <div className="min-h-screen flex flex-col">
+          {/* トースト通知 */}
+          {toastMsg && (
+            <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-lg shadow-lg text-sm font-medium flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+              {toastMsg}
+            </div>
+          )}
+
+          {/* トップヘッダー */}
+          <header className="bg-slate-900 text-white shadow-md">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="px-2.5 py-0.5 bg-indigo-500 text-white text-xs font-bold rounded tracking-wider">
+                    SALES KPI TRACKER
+                  </span>
+                  <input
+                    type="text"
+                    value={data.monthLabel}
+                    onChange={(e) => setData({ ...data, monthLabel: e.target.value })}
+                    className="bg-slate-800 text-white text-sm font-semibold px-2.5 py-0.5 rounded border border-slate-700 focus:outline-none focus:border-indigo-400 w-32"
+                    title="対象年月を編集"
+                  />
+                  <span className="text-xs text-emerald-300 bg-emerald-950/80 border border-emerald-800 px-2.5 py-0.5 rounded-full">
+                    ● ブラウザ自動保存中
+                  </span>
+                </div>
+                <h1 className="text-lg sm:text-xl font-bold mt-1.5 tracking-tight">
+                  営業チーム（7名）プロセス進捗・週次分析ダッシュボード
+                </h1>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  onClick={handleExportJson}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded border border-slate-700 transition font-medium"
+                  title="現在のデータをJSONファイルとして保存"
+                >
+                  バックアップ保存
+                </button>
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded border border-slate-700 transition font-medium"
+                  title="保存したJSONファイルから復元"
+                >
+                  データ復元
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json"
+                  onChange={handleImportJson}
+                  className="hidden"
+                />
+                <button
+                  onClick={handleResetData}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-rose-900/60 text-slate-300 hover:text-rose-200 rounded border border-slate-700 transition"
+                >
+                  サンプル初期化
+                </button>
+              </div>
+            </div>
+
+            {/* ナビゲーションタブ */}
+            <div className="bg-slate-800 border-t border-slate-700">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 flex overflow-x-auto no-scrollbar">
+                <TabButton
+                  active={activeTab === "team"}
+                  onClick={() => setActiveTab("team")}
+                  label="チーム全体合算"
+                  badge="7名合計"
+                />
+                {data.members.map((m, idx) => (
+                  <TabButton
+                    key={m.id}
+                    active={activeTab === m.id}
+                    onClick={() => setActiveTab(m.id)}
+                    label={m.name}
+                    sub={`#${idx + 1}`}
+                  />
+                ))}
+                <TabButton
+                  active={activeTab === "knowledge"}
+                  onClick={() => setActiveTab("knowledge")}
+                  label="ナレッジ共有"
+                  badge={`${data.knowledge.length}件`}
+                  accent="amber"
+                />
+                <TabButton
+                  active={activeTab === "analysis"}
+                  onClick={() => setActiveTab("analysis")}
+                  label="週次分析・振り返り"
+                  accent="emerald"
+                />
+              </div>
+            </div>
+          </header>
+
+          {/* メインコンテンツ */}
+          <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+            {activeTab === "team" && (
+              <TeamOverviewTab
+                data={data}
+                teamSummary={teamSummary}
+                onSelectMember={(id) => setActiveTab(id)}
+              />
+            )}
+
+            {data.members.some((m) => m.id === activeTab) && (
+              <MemberDetailTab
+                member={data.members.find((m) => m.id === activeTab)}
+                onUpdate={(updater) => updateMember(activeTab, updater)}
+                showToast={showToast}
+              />
+            )}
+
+            {activeTab === "knowledge" && (
+              <KnowledgeTab
+                data={data}
+                onAddKnowledge={(item) => {
+                  setData((prev) => ({
+                    ...prev,
+                    knowledge: [item, ...prev.knowledge],
+                  }));
+                  showToast("ナレッジを投稿しました");
+                }}
+                onLikeKnowledge={(id) => {
+                  setData((prev) => ({
+                    ...prev,
+                    knowledge: prev.knowledge.map((k) =>
+                      k.id === id ? { ...k, likes: (k.likes || 0) + 1 } : k
+                    ),
+                  }));
+                }}
+                onDeleteKnowledge={(id) => {
+                  setData((prev) => ({
+                    ...prev,
+                    knowledge: prev.knowledge.filter((k) => k.id !== id),
+                  }));
+                  showToast("投稿を削除しました");
+                }}
+              />
+            )}
+
+            {activeTab === "analysis" && (
+              <WeeklyAnalysisTab
+                data={data}
+                onChangeWeekFocus={(w) => setData({ ...data, currentWeekFocus: w })}
+                onUpdateNote={(w, text) =>
+                  setData((prev) => ({
+                    ...prev,
+                    weeklyReviewNotes: { ...prev.weeklyReviewNotes, [w]: text },
+                  }))
+                }
+                onSelectMember={(id) => setActiveTab(id)}
+                showToast={showToast}
+              />
+            )}
+          </main>
+        </div>
+      );
+    }
+
+    function TabButton({ active, onClick, label, sub, badge, accent }) {
+      let activeCls = "border-indigo-400 text-white bg-slate-900/70";
+      if (accent === "amber") activeCls = "border-amber-400 text-amber-300 bg-slate-900/70";
+      if (accent === "emerald") activeCls = "border-emerald-400 text-emerald-300 bg-slate-900/70";
+
+      return (
+        <button
+          onClick={onClick}
+          className={`flex items-center gap-1.5 px-3.5 py-3 text-sm font-medium border-b-2 whitespace-nowrap transition ${
+            active
+              ? activeCls
+              : "border-transparent text-slate-300 hover:text-white hover:bg-slate-700/50"
+          }`}
+        >
+          {sub && <span className="text-xs text-slate-400">{sub}</span>}
+          <span>{label}</span>
+          {badge && (
+            <span className="text-[11px] px-1.5 py-0.2 rounded bg-slate-700 text-slate-200">
+              {badge}
+            </span>
+          )}
+        </button>
+      );
+    }
+
+    // ---------------------------------------------------------
+    // 1. チーム全体合算タブ
+    // ---------------------------------------------------------
+    function TeamOverviewTab({ data, teamSummary, onSelectMember }) {
+      const { monthlyTarget, monthlyActual, memberRows } = teamSummary;
+
+      const convRates = [
+        {
+          label: "アポ率 (アポ ÷ コール)",
+          val: monthlyActual.calls > 0 ? ((monthlyActual.appos / monthlyActual.calls) * 100).toFixed(2) : "0.00",
+        },
+        {
+          label: "ヒアリング率 (ヒアリング ÷ アポ)",
+          val: monthlyActual.appos > 0 ? ((monthlyActual.hearings / monthlyActual.appos) * 100).toFixed(1) : "0.0",
+        },
+        {
+          label: "提案化率 (提案 ÷ ヒアリング)",
+          val: monthlyActual.hearings > 0 ? ((monthlyActual.proposals / monthlyActual.hearings) * 100).toFixed(1) : "0.0",
+        },
+        {
+          label: "受注率 (受注 ÷ 提案)",
+          val: monthlyActual.proposals > 0 ? ((monthlyActual.orders / monthlyActual.proposals) * 100).toFixed(1) : "0.0",
+        },
+        {
+          label: "平均受注単価 (粗利 ÷ 受注社数)",
+          val: monthlyActual.orders > 0 ? `${Math.round(monthlyActual.grossProfit / monthlyActual.orders)}万円` : "0万円",
+          isRaw: true,
+        },
+      ];
+
+      return (
+        <div className="space-y-6">
+          {/* チーム月間KPIカード */}
+          <div>
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-base font-bold text-slate-800">
+                チーム合算 月間プロセス進捗（{data.monthLabel}）
+              </h2>
+              <span className="text-xs text-slate-500">
+                ※各メンバータブの月間目標・デイリー実績から自動合算されます
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+              {PROCESSES.map((p) => {
+                const act = monthlyActual[p.key];
+                const tgt = monthlyTarget[p.key];
+                const rate = calcRate(act, tgt);
+                const diff = Math.round((act - tgt) * 10) / 10;
+
+                return (
+                  <div key={p.key} className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-xs font-bold text-slate-500">{p.label}</span>
+                      <RateBadge rate={rate} />
+                    </div>
+                    <div className="flex items-baseline gap-1.5 my-1">
+                      <span className="text-2xl font-extrabold text-slate-900">{formatNum(act)}</span>
+                      <span className="text-xs text-slate-500">
+                        / {formatNum(tgt)} {p.unit}
+                      </span>
+                    </div>
+                    <ProgressBar rate={rate} />
+                    <div className="mt-2 flex justify-between text-[11px]">
+                      <span className="text-slate-500">目標差分</span>
+                      <span className={`font-semibold ${diff >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+                        {diff >= 0 ? `+${formatNum(diff)}` : formatNum(diff)} {p.unit}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* ファネル歩留まり */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">
+              チーム全体 プロセス転換率（歩留まり）
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              {convRates.map((c, i) => (
+                <div key={i} className="bg-slate-50 rounded-lg p-3 border border-slate-100">
+                  <div className="text-xs text-slate-500 mb-1">{c.label}</div>
+                  <div className="text-lg font-bold text-indigo-700">
+                    {c.isRaw ? c.val : `${c.val}%`}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* メンバー別月間サマリー一覧テーブル */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-800">メンバー7名別 月間実績・目標一覧</h3>
+                <p className="text-xs text-slate-500">メンバー名をクリックすると個人タブ（週次目標設定・デイリー実績入力）へ移動します</p>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-600 text-xs border-b border-slate-200">
+                    <th className="py-3 px-4 font-bold sticky left-0 bg-slate-100 z-10">メンバー</th>
+                    {PROCESSES.map((p) => (
+                      <th key={p.key} className="py-3 px-3 font-bold text-right whitespace-nowrap">
+                        {p.label} ({p.unit})
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {memberRows.map(({ member, monthlyActual: mAct }) => (
+                    <tr key={member.id} className="hover:bg-indigo-50/40 transition">
+                      <td className="py-3 px-4 sticky left-0 bg-white z-10 border-r border-slate-100">
+                        <button
+                          onClick={() => onSelectMember(member.id)}
+                          className="text-left group"
+                        >
+                          <div className="font-bold text-indigo-700 group-hover:underline">
+                            {member.name}
+                          </div>
+                          <div className="text-[11px] text-slate-400">{member.role}</div>
+                        </button>
+                      </td>
+                      {PROCESSES.map((p) => {
+                        const act = mAct[p.key];
+                        const tgt = member.monthlyTarget[p.key];
+                        const rate = calcRate(act, tgt);
+                        return (
+                          <td key={p.key} className="py-3 px-3 text-right whitespace-nowrap">
+                            <div className="font-bold text-slate-800">
+                              {formatNum(act)}{" "}
+                              <span className="text-xs font-normal text-slate-400">/ {formatNum(tgt)}</span>
+                            </div>
+                            <div className="mt-0.5">
+                              <RateBadge rate={rate} />
+                            </div>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-900 text-white font-bold">
+                    <td className="py-3.5 px-4 sticky left-0 bg-slate-900 z-10">チーム合計</td>
+                    {PROCESSES.map((p) => {
+                      const act = monthlyActual[p.key];
+                      const tgt = monthlyTarget[p.key];
+                      const rate = calcRate(act, tgt);
+                      return (
+                        <td key={p.key} className="py-3.5 px-3 text-right whitespace-nowrap">
+                          <div>
+                            {formatNum(act)}{" "}
+                            <span className="text-xs font-normal text-slate-300">/ {formatNum(tgt)}</span>
+                          </div>
+                          <div className="text-xs text-indigo-300 mt-0.5">達成率 {rate.toFixed(1)}%</div>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ---------------------------------------------------------
+    // 2. 個人タブ（月間・週次目標 ＋ デイリー実績加算入力）
+    // ---------------------------------------------------------
+    function MemberDetailTab({ member, onUpdate, showToast }) {
+      const [selectedWeekFilter, setSelectedWeekFilter] = useState("all");
+
+      const monthlyActual = useMemo(() => getMemberMonthlyActual(member), [member]);
+
+      // 月間目標の変更（同時に週次目標へ自動按分するオプションも用意）
+      const handleMonthlyTargetChange = (procKey, val) => {
+        const num = Math.max(0, Number(val) || 0);
+        onUpdate((prev) => ({
+          ...prev,
+          monthlyTarget: {
+            ...prev.monthlyTarget,
+            [procKey]: num,
+          },
+        }));
+      };
+
+      // 月間目標から週次目標（第1〜5週）へ自動配分
+      const handleAutoDistributeWeekly = () => {
+        onUpdate((prev) => {
+          const nextWeekly = { ...prev.weeklyTargets };
+          [1, 2, 3, 4, 5].forEach((w) => {
+            nextWeekly[w] = { ...(nextWeekly[w] || emptyMetrics()) };
+          });
+
+          PROCESSES.forEach((p) => {
+            const mVal = Number(prev.monthlyTarget[p.key]) || 0;
+            let sum4 = 0;
+            [1, 2, 3, 4].forEach((w) => {
+              const wVal = p.key === "grossProfit"
+                ? Math.round((mVal * 0.23) * 10) / 10
+                : Math.round(mVal * 0.23);
+              nextWeekly[w][p.key] = wVal;
+              sum4 += wVal;
+            });
+            nextWeekly[5][p.key] = Math.max(0, Math.round((mVal - sum4) * 10) / 10);
+          });
+
+          return { ...prev, weeklyTargets: nextWeekly };
+        });
+        showToast("月間目標を第1〜5週の週次目標へ自動配分しました");
+      };
+
+      // 週次目標の個別編集
+      const handleWeeklyTargetChange = (weekNum, procKey, val) => {
+        const num = Math.max(0, Number(val) || 0);
+        onUpdate((prev) => ({
+          ...prev,
+          weeklyTargets: {
+            ...prev.weeklyTargets,
+            [weekNum]: {
+              ...(prev.weeklyTargets[weekNum] || emptyMetrics()),
+              [procKey]: num,
+            },
+          },
+        }));
+      };
+
+      // デイリー実績の入力（週次実績・月間実績へ自動加算）
+      const handleDailyActualChange = (dayNum, procKey, val) => {
+        const num = Math.max(0, Number(val) || 0);
+        onUpdate((prev) => ({
+          ...prev,
+          dailyActuals: {
+            ...prev.dailyActuals,
+            [dayNum]: {
+              ...(prev.dailyActuals[dayNum] || emptyMetrics()),
+              [procKey]: num,
+            },
+          },
+        }));
+      };
+
+      const filteredDays = useMemo(() => {
+        if (selectedWeekFilter === "all") return DAYS_IN_MONTH;
+        return DAYS_IN_MONTH.filter((d) => d.week === Number(selectedWeekFilter));
+      }, [selectedWeekFilter]);
+
+      return (
+        <div className="space-y-6">
+          {/* プロフィールヘッダー */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-400 mb-0.5">担当者名（編集可）</label>
+                <input
+                  type="text"
+                  value={member.name}
+                  onChange={(e) => onUpdate((prev) => ({ ...prev, name: e.target.value }))}
+                  className="text-lg font-bold text-slate-900 bg-slate-50 border border-slate-300 rounded-lg px-3 py-1 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-400 mb-0.5">役職・役割</label>
+                <input
+                  type="text"
+                  value={member.role}
+                  onChange={(e) => onUpdate((prev) => ({ ...prev, role: e.target.value }))}
+                  className="text-sm font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+            </div>
+
+            <div className="text-xs text-slate-500 bg-indigo-50/70 border border-indigo-100 rounded-lg px-3.5 py-2.5">
+              下の「デイリー実績入力」に日々の数字を入れると、<strong>週次実績</strong>と<strong>月間実績</strong>に自動加算されます。
+            </div>
+          </div>
+
+          {/* 1. 月間目標 ＆ 月間実績サマリー */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-800">1. 月間目標・月間実績サマリー</h3>
+                <p className="text-xs text-slate-500">月間目標は直接数値入力できます（実績はデイリー入力の合計）</p>
+              </div>
+              <button
+                onClick={handleAutoDistributeWeekly}
+                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition self-start sm:self-auto"
+              >
+                月間目標を週次目標へ自動配分
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-600 text-xs border-b border-slate-200">
+                    <th className="py-2.5 px-4 font-bold">項目</th>
+                    {PROCESSES.map((p) => (
+                      <th key={p.key} className="py-2.5 px-3 font-bold text-right">
+                        {p.label} ({p.unit})
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  <tr>
+                    <td className="py-3 px-4 font-bold text-slate-700 bg-slate-50/60">月間目標（入力）</td>
+                    {PROCESSES.map((p) => (
+                      <td key={p.key} className="py-2.5 px-3 text-right">
+                        <input
+                          type="number"
+                          min="0"
+                          step={p.key === "grossProfit" ? "1" : "1"}
+                          value={member.monthlyTarget[p.key]}
+                          onChange={(e) => handleMonthlyTargetChange(p.key, e.target.value)}
+                          className="w-24 text-right font-bold text-slate-900 bg-indigo-50/50 border border-indigo-200 rounded px-2 py-1 focus:outline-none focus:border-indigo-500"
+                        />
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-4 font-bold text-slate-700 bg-slate-50/60">月間実績（自動合計）</td>
+                    {PROCESSES.map((p) => (
+                      <td key={p.key} className="py-3 px-3 text-right font-extrabold text-base text-slate-900">
+                        {formatNum(monthlyActual[p.key])}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-4 font-bold text-slate-600 bg-slate-50/60">月間達成率 / 差分</td>
+                    {PROCESSES.map((p) => {
+                      const act = monthlyActual[p.key];
+                      const tgt = member.monthlyTarget[p.key];
+                      const rate = calcRate(act, tgt);
+                      const diff = Math.round((act - tgt) * 10) / 10;
+                      return (
+                        <td key={p.key} className="py-2.5 px-3 text-right">
+                          <RateBadge rate={rate} />
+                          <div className={`text-[11px] font-semibold mt-1 ${diff >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+                            {diff >= 0 ? `+${formatNum(diff)}` : formatNum(diff)}
+                          </div>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 2. 週次目標 ＆ 週次進捗（デイリー加算結果） */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+              <h3 className="text-sm font-bold text-slate-800">2. 週次目標・週次実績進捗（第1週〜第5週）</h3>
+              <p className="text-xs text-slate-500">
+                各週の目標枠を直接編集できます。右側の実績値は該当週のデイリー入力が自動加算されます。
+              </p>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs sm:text-sm text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-600 text-xs border-b border-slate-200">
+                    <th className="py-2.5 px-4 font-bold whitespace-nowrap">週次区分</th>
+                    {PROCESSES.map((p) => (
+                      <th key={p.key} className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
+                        {p.short}（実績 / 目標）
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {WEEKS.map((wObj) => {
+                    const wAct = getMemberWeeklyActual(member, wObj.week);
+                    const wTgt = member.weeklyTargets[wObj.week] || emptyMetrics();
+
+                    return (
+                      <tr key={wObj.week} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div className="font-bold text-slate-800">{wObj.label}</div>
+                          <div className="text-[11px] text-slate-400">{wObj.daysRange}</div>
+                        </td>
+                        {PROCESSES.map((p) => {
+                          const act = wAct[p.key];
+                          const tgt = wTgt[p.key];
+                          const rate = calcRate(act, tgt);
+                          return (
+                            <td key={p.key} className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <div className="flex items-center justify-end gap-1">
+                                <span className="font-extrabold text-slate-900">{formatNum(act)}</span>
+                                <span className="text-slate-400">/</span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  value={tgt}
+                                  onChange={(e) => handleWeeklyTargetChange(wObj.week, p.key, e.target.value)}
+                                  className="w-16 text-right font-semibold text-indigo-800 bg-indigo-50/60 border border-indigo-200 rounded px-1.5 py-0.5 text-xs focus:outline-none focus:border-indigo-500"
+                                  title={`${wObj.label}の${p.label}目標`}
+                                />
+                              </div>
+                              <div className="mt-1">
+                                <RateBadge rate={rate} />
+                              </div>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 3. デイリー実績入力テーブル（日次目標なし・日々加算用） */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-800">3. デイリー実績入力（週次目標への日々加算）</h3>
+                <p className="text-xs text-slate-500">毎日の実績を入力してください（日次目標の設定は不要です）</p>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-xs text-slate-500 mr-1">表示絞り込み:</span>
+                <button
+                  onClick={() => setSelectedWeekFilter("all")}
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition ${
+                    selectedWeekFilter === "all"
+                      ? "bg-slate-800 text-white"
+                      : "bg-white border border-slate-300 text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  全営業日
+                </button>
+                {WEEKS.map((w) => (
+                  <button
+                    key={w.week}
+                    onClick={() => setSelectedWeekFilter(String(w.week))}
+                    className={`px-2.5 py-1 rounded text-xs font-semibold transition ${
+                      selectedWeekFilter === String(w.week)
+                        ? "bg-indigo-600 text-white"
+                        : "bg-white border border-slate-300 text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    {w.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-600 text-xs border-b border-slate-200">
+                    <th className="py-2.5 px-4 font-bold">営業日</th>
+                    <th className="py-2.5 px-3 font-bold">所属週</th>
+                    {PROCESSES.map((p) => (
+                      <th key={p.key} className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
+                        {p.label} ({p.unit})
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredDays.map(({ day, week, label }) => {
+                    const dAct = member.dailyActuals[day] || emptyMetrics();
+                    const isWeekEnd = day % 5 === 0;
+
+                    return (
+                      <tr
+                        key={day}
+                        className={`hover:bg-indigo-50/30 transition ${
+                          isWeekEnd ? "border-b-2 border-slate-300" : ""
+                        }`}
+                      >
+                        <td className="py-2 px-4 font-semibold text-slate-800 whitespace-nowrap">{label}</td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-xs font-medium">
+                            第{week}週
+                          </span>
+                        </td>
+                        {PROCESSES.map((p) => (
+                          <td key={p.key} className="py-1.5 px-3 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              value={dAct[p.key] === 0 ? "" : dAct[p.key]}
+                              placeholder="0"
+                              onChange={(e) => handleDailyActualChange(day, p.key, e.target.value)}
+                              className="w-20 text-right font-semibold text-slate-900 bg-white border border-slate-300 rounded px-2 py-1 focus:outline-none focus:border-indigo-500 focus:bg-indigo-50/30"
+                            />
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ---------------------------------------------------------
+    // 3. ナレッジ共有タブ（Good / Bad）
+    // ---------------------------------------------------------
+    function KnowledgeTab({ data, onAddKnowledge, onLikeKnowledge, onDeleteKnowledge }) {
+      const [filterType, setFilterType] = useState("all");
+      const [searchQuery, setSearchQuery] = useState("");
+
+      const [type, setType] = useState("good");
+      const [author, setAuthor] = useState(data.members[0]?.name || "");
+      const [stage, setStage] = useState("テレアポ");
+      const [title, setTitle] = useState("");
+      const [detail, setDetail] = useState("");
+
+      const handleSubmit = (e) => {
+        e.preventDefault();
+        if (!title.trim()) return;
+        onAddKnowledge({
+          id: "k_" + Date.now(),
+          type,
+          author: author || "メンバー",
+          stage,
+          title: title.trim(),
+          detail: detail.trim(),
+          date: `第${data.currentWeekFocus || 1}週`,
+          likes: 0,
+        });
+        setTitle("");
+        setDetail("");
+      };
+
+      const filteredList = useMemo(() => {
+        return data.knowledge.filter((item) => {
+          if (filterType !== "all" && item.type !== filterType) return false;
+          if (searchQuery.trim()) {
+            const q = searchQuery.toLowerCase();
+            const hit =
+              item.title.toLowerCase().includes(q) ||
+              item.detail.toLowerCase().includes(q) ||
+              item.author.toLowerCase().includes(q) ||
+              item.stage.toLowerCase().includes(q);
+            if (!hit) return false;
+          }
+          return true;
+        });
+      }, [data.knowledge, filterType, searchQuery]);
+
+      return (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* 左側：投稿フォーム */}
+          <div className="lg:col-span-1">
+            <form
+              onSubmit={handleSubmit}
+              className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4 sticky top-4"
+            >
+              <h3 className="text-base font-bold text-slate-800">テレアポ・商談ナレッジ投稿</h3>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1.5">区分（Good / Bad）</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setType("good")}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold border transition ${
+                      type === "good"
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-white text-slate-600 border-slate-300 hover:bg-slate-50"
+                    }`}
+                  >
+                    👍 Good（成功・有効トーク）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setType("bad")}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold border transition ${
+                      type === "bad"
+                        ? "bg-rose-600 text-white border-rose-600"
+                        : "bg-white text-slate-600 border-slate-300 hover:bg-slate-50"
+                    }`}
+                  >
+                    ⚠️ Bad（失敗談・課題）
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">投稿者</label>
+                  <select
+                    value={author}
+                    onChange={(e) => setAuthor(e.target.value)}
+                    className="w-full text-sm border border-slate-300 rounded-lg px-2.5 py-2 bg-white focus:outline-none focus:border-indigo-500"
+                  >
+                    {data.members.map((m) => (
+                      <option key={m.id} value={m.name}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">工程</label>
+                  <select
+                    value={stage}
+                    onChange={(e) => setStage(e.target.value)}
+                    className="w-full text-sm border border-slate-300 rounded-lg px-2.5 py-2 bg-white focus:outline-none focus:border-indigo-500"
+                  >
+                    <option value="テレアポ">テレアポ</option>
+                    <option value="ヒアリング・提案">ヒアリング・提案</option>
+                    <option value="クロージング・受注">クロージング・受注</option>
+                    <option value="リスト・時間管理">リスト・時間管理</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">要点・タイトル（必須）</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="例：受付突破率が高かった切り返しフレーズ"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">具体的なトーク内容・背景・改善策</label>
+                <textarea
+                  rows="4"
+                  placeholder="相手の反応や、具体的な言い回し・改善ポイントを記入してください"
+                  value={detail}
+                  onChange={(e) => setDetail(e.target.value)}
+                  className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-lg transition"
+              >
+                ナレッジを登録する
+              </button>
+            </form>
+          </div>
+
+          {/* 右側：共有ナレッジ一覧 */}
+          <div className="lg:col-span-2 space-y-4">
+            <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setFilterType("all")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                    filterType === "all" ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  すべて ({data.knowledge.length})
+                </button>
+                <button
+                  onClick={() => setFilterType("good")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                    filterType === "good"
+                      ? "bg-emerald-600 text-white"
+                      : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                  }`}
+                >
+                  👍 Good ({data.knowledge.filter((k) => k.type === "good").length})
+                </button>
+                <button
+                  onClick={() => setFilterType("bad")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                    filterType === "bad" ? "bg-rose-600 text-white" : "bg-rose-50 text-rose-700 hover:bg-rose-100"
+                  }`}
+                >
+                  ⚠️ Bad ({data.knowledge.filter((k) => k.type === "bad").length})
+                </button>
+              </div>
+
+              <input
+                type="text"
+                placeholder="キーワード・担当者で検索..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="text-sm border border-slate-300 rounded-lg px-3 py-1.5 w-full sm:w-60 focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            {filteredList.length === 0 ? (
+              <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-400 text-sm">
+                該当するナレッジがまだありません。
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredList.map((item) => {
+                  const isGood = item.type === "good";
+                  return (
+                    <div
+                      key={item.id}
+                      className={`bg-white rounded-xl border p-4 shadow-sm border-l-4 ${
+                        isGood ? "border-slate-200 border-l-emerald-500" : "border-slate-200 border-l-rose-500"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`px-2 py-0.5 rounded text-xs font-bold ${
+                              isGood ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
+                            }`}
+                          >
+                            {isGood ? "👍 GOOD" : "⚠️ BAD / 課題"}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-medium">
+                            {item.stage}
+                          </span>
+                          <span className="text-xs text-slate-500">
+                            {item.author} ・ {item.date}
+                          </span>
+                        </div>
+                        <button
+                          onClick={() => onDeleteKnowledge(item.id)}
+                          className="text-xs text-slate-400 hover:text-rose-600"
+                          title="削除"
+                        >
+                          削除
+                        </button>
+                      </div>
+
+                      <h4 className="font-bold text-slate-900 text-base mt-2">{item.title}</h4>
+                      {item.detail && (
+                        <p className="text-sm text-slate-600 mt-1.5 whitespace-pre-wrap leading-relaxed">
+                          {item.detail}
+                        </p>
+                      )}
+
+                      <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-end">
+                        <button
+                          onClick={() => onLikeKnowledge(item.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 text-xs font-semibold transition"
+                        >
+                          <span>参考になった</span>
+                          <span className="font-bold">{item.likes || 0}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // ---------------------------------------------------------
+    // 4. 週次分析・振り返りレポートタブ
+    // ---------------------------------------------------------
+    function WeeklyAnalysisTab({ data, onChangeWeekFocus, onUpdateNote, onSelectMember, showToast }) {
+      const targetWeek = data.currentWeekFocus || 3;
+      const [analysisMode, setAnalysisMode] = useState("cumulative"); // cumulative: 第1〜targetWeek累計 / single: 単週のみ
+
+      // メンバーごとの週次遅れ・ボトルネック自動分析
+      const memberAnalysis = useMemo(() => {
+        return data.members.map((m) => {
+          let actual = emptyMetrics();
+          let target = emptyMetrics();
+
+          if (analysisMode === "cumulative") {
+            const res = getMemberCumulativeUntilWeek(m, targetWeek);
+            actual = res.actual;
+            target = res.target;
+          } else {
+            actual = getMemberWeeklyActual(m, targetWeek);
+            target = m.weeklyTargets[targetWeek] || emptyMetrics();
+          }
+
+          const rates = {};
+          const diffs = {};
+          PROCESSES.forEach((p) => {
+            rates[p.key] = calcRate(actual[p.key], target[p.key]);
+            diffs[p.key] = Math.round((actual[p.key] - target[p.key]) * 10) / 10;
+          });
+
+          // ボトルネック自動診断ロジック
+          const delayedProcs = PROCESSES.filter((p) => rates[p.key] < 85 && target[p.key] > 0);
+          let status = "順調";
+          let statusLevel = "ok"; // ok | warn | danger
+          let diagnosis = "主要プロセスは週次目標ペース通り順調に推移しています。";
+
+          if (rates.calls < 80) {
+            status = "行動量不足";
+            statusLevel = "danger";
+            diagnosis = `コール数が目標比 ${rates.calls.toFixed(1)}%（${diffs.calls}件）と遅れています。まず架電時間の確保が必要です。`;
+          } else if (rates.appos < 80) {
+            status = "アポ転換遅れ";
+            statusLevel = "danger";
+            diagnosis = `コール量は確保できていますがアポ数が ${rates.appos.toFixed(1)}%（${diffs.appos}件）と低迷。トークスクリプト・リスト見直しが必要です。`;
+          } else if (rates.hearings < 80 || rates.proposals < 80) {
+            status = "商談化・提案遅れ";
+            statusLevel = "warn";
+            diagnosis = `アポ獲得後のヒアリング〜提案化（提案達成率 ${rates.proposals.toFixed(1)}%）に滞留が見られます。`;
+          } else if (rates.orders < 80 || rates.grossProfit < 80) {
+            status = "受注・粗利未達";
+            statusLevel = "warn";
+            diagnosis = `提案数は出ていますが受注・粗利（粗利達成率 ${rates.grossProfit.toFixed(1)}%）が後ろ倒しになっています。クロージング支援が必要です。`;
+          } else if (delayedProcs.length > 0) {
+            status = "やや遅れ";
+            statusLevel = "warn";
+            diagnosis = `${delayedProcs.map((d) => d.short).join("・")}にわずかな遅れがあります。今週中のリカバリー圏内です。`;
+          }
+
+          // 総合スコア（遅れ順位ソート用）
+          const avgRate =
+            PROCESSES.reduce((acc, p) => acc + Math.min(120, rates[p.key]), 0) / PROCESSES.length;
+
+          return {
+            member: m,
+            actual,
+            target,
+            rates,
+            diffs,
+            status,
+            statusLevel,
+            diagnosis,
+            avgRate,
+          };
+        }).sort((a, b) => a.avgRate - b.avgRate);
+      }, [data.members, targetWeek, analysisMode]);
+
+      // チャット貼付用の振り返りレポート自動生成
+      const generatedReportText = useMemo(() => {
+        const scopeLabel =
+          analysisMode === "cumulative" ? `第1週〜第${targetWeek}週 累計` : `第${targetWeek}週 単週`;
+
+        const teamAct = emptyMetrics();
+        const teamTgt = emptyMetrics();
+        memberAnalysis.forEach((row) => {
+          PROCESSES.forEach((p) => {
+            teamAct[p.key] += row.actual[p.key];
+            teamTgt[p.key] += row.target[p.key];
+          });
+        });
+
+        const lines = [];
+        lines.push(`【${data.monthLabel} 営業プロセス週次振り返りレポート（${scopeLabel}）】`);
+        lines.push("");
+        lines.push("■ チーム全体進捗");
+        PROCESSES.forEach((p) => {
+          const r = calcRate(teamAct[p.key], teamTgt[p.key]);
+          const d = Math.round((teamAct[p.key] - teamTgt[p.key]) * 10) / 10;
+          lines.push(
+            `・${p.label}：${formatNum(teamAct[p.key])} / ${formatNum(teamTgt[p.key])}${p.unit}（達成率 ${r.toFixed(1)}% / 差分 ${d >= 0 ? "+" : ""}${formatNum(d)}${p.unit}）`
+          );
+        });
+
+        lines.push("");
+        lines.push("■ メンバー別進捗・フォロー優先度順");
+        memberAnalysis.forEach((row, i) => {
+          lines.push(
+            `${i + 1}. ${row.member.name}【${row.status}】コール:${row.rates.calls.toFixed(0)}% / アポ:${row.rates.appos.toFixed(0)}% / 提案:${row.rates.proposals.toFixed(0)}% / 粗利:${row.rates.grossProfit.toFixed(0)}%`
+          );
+          lines.push(`   → ${row.diagnosis}`);
+        });
+
+        const note = data.weeklyReviewNotes?.[targetWeek];
+        if (note && note.trim()) {
+          lines.push("");
+          lines.push(`■ 第${targetWeek}週 振り返りメモ・ネクストアクション`);
+          lines.push(note.trim());
+        }
+
+        return lines.join("\n");
+      }, [data, targetWeek, analysisMode, memberAnalysis]);
+
+      const handleCopyReport = () => {
+        navigator.clipboard.writeText(generatedReportText);
+        showToast("週次分析レポートをクリップボードにコピーしました");
+      };
+
+      return (
+        <div className="space-y-6">
+          {/* コントロールバー */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <div>
+                <span className="block text-[11px] font-bold text-slate-400 mb-1">分析対象週</span>
+                <div className="flex items-center gap-1">
+                  {WEEKS.map((w) => (
+                    <button
+                      key={w.week}
+                      onClick={() => onChangeWeekFocus(w.week)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                        targetWeek === w.week
+                          ? "bg-indigo-600 text-white"
+                          : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      }`}
+                    >
+                      {w.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-[11px] font-bold text-slate-400 mb-1">集計範囲</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => setAnalysisMode("cumulative")}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                      analysisMode === "cumulative"
+                        ? "bg-slate-800 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    第1〜{targetWeek}週 累計ベース
+                  </button>
+                  <button
+                    onClick={() => setAnalysisMode("single")}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                      analysisMode === "single"
+                        ? "bg-slate-800 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    第{targetWeek}週 単週のみ
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <button
+              onClick={handleCopyReport}
+              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-sm transition self-start md:self-end"
+            >
+              📋 分析レポートをコピー
+            </button>
+          </div>
+
+          {/* メンバー別 遅れ・ボトルネック分析テーブル */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h3 className="text-base font-bold text-slate-800">
+                週次進捗遅れ・ボトルネック自動診断（遅れが大きい順に表示）
+              </h3>
+              <p className="text-xs text-slate-500">
+                設定された週次目標とデイリー加算実績を比較し、どの工程で遅れが発生しているかを自動判定します。
+              </p>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-600 text-xs border-b border-slate-200">
+                    <th className="py-3 px-4 font-bold">メンバー / 判定</th>
+                    {PROCESSES.map((p) => (
+                      <th key={p.key} className="py-3 px-2.5 font-bold text-right whitespace-nowrap">
+                        {p.short}達成率 / 差分
+                      </th>
+                    ))}
+                    <th className="py-3 px-4 font-bold min-w-[240px]">自動診断・フォローポイント</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {memberAnalysis.map((row) => {
+                    let badgeCls = "bg-emerald-100 text-emerald-800";
+                    if (row.statusLevel === "danger") badgeCls = "bg-rose-100 text-rose-800";
+                    else if (row.statusLevel === "warn") badgeCls = "bg-amber-100 text-amber-800";
+
+                    return (
+                      <tr key={row.member.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <button
+                            onClick={() => onSelectMember(row.member.id)}
+                            className="font-bold text-indigo-700 hover:underline block text-left"
+                          >
+                            {row.member.name}
+                          </button>
+                          <span className={`inline-block mt-1 px-2 py-0.5 rounded text-[11px] font-bold ${badgeCls}`}>
+                            {row.status}
+                          </span>
+                        </td>
+
+                        {PROCESSES.map((p) => {
+                          const r = row.rates[p.key];
+                          const d = row.diffs[p.key];
+                          return (
+                            <td key={p.key} className="py-3 px-2.5 text-right whitespace-nowrap">
+                              <RateBadge rate={r} />
+                              <div
+                                className={`text-[11px] font-semibold mt-1 ${
+                                  d >= 0 ? "text-emerald-600" : "text-rose-600"
+                                }`}
+                              >
+                                {d >= 0 ? `+${formatNum(d)}` : formatNum(d)}
+                                {p.unit}
+                              </div>
+                            </td>
+                          );
+                        })}
+
+                        <td className="py-3 px-4 text-xs text-slate-700 leading-relaxed">
+                          {row.diagnosis}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 振り返りメモ記入 ＆ 書き出しプレビュー */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-col">
+              <h3 className="text-sm font-bold text-slate-800 mb-1">
+                第{targetWeek}週 振り返りメモ・来週のアクション記入
+              </h3>
+              <p className="text-xs text-slate-500 mb-3">
+                ここに記入した内容は右側のレポート出力欄に自動で組み込まれます。
+              </p>
+              <textarea
+                rows="8"
+                value={data.weeklyReviewNotes?.[targetWeek] || ""}
+                onChange={(e) => onUpdateNote(targetWeek, e.target.value)}
+                placeholder="例：・伊藤と渡辺は午前中の架電枠を30分増やし、コール数リカバリーを図る&#10;・佐藤の受付突破トークを朝会で共有し、全体のアポ率底上げを行う"
+                className="flex-1 w-full text-sm border border-slate-300 rounded-lg p-3 focus:outline-none focus:border-indigo-500 leading-relaxed"
+              />
+            </div>
+
+            <div className="bg-slate-900 text-slate-100 rounded-xl p-5 shadow-sm flex flex-col">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-sm font-bold text-white">書き出しレポート（プレビュー）</h3>
+                <button
+                  onClick={handleCopyReport}
+                  className="px-3 py-1 bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-bold rounded transition"
+                >
+                  全文コピー
+                </button>
+              </div>
+              <pre className="flex-1 bg-slate-950 border border-slate-800 rounded-lg p-3.5 text-xs text-slate-200 whitespace-pre-wrap font-mono overflow-y-auto max-h-72 leading-relaxed">
+                {generatedReportText}
+              </pre>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
