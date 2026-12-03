@@ -36,7 +36,7 @@
     // ---------------------------------------------------------
     // 定数・プロセス定義
     // ---------------------------------------------------------
-    const STORAGE_KEY = "sales_kpi_dashboard_simple_v1";
+    const STORAGE_KEY = "sales_kpi_dashboard_simple_v2";
 
     const PROCESSES = [
       { key: "calls", label: "コール数", unit: "件", short: "コール" },
@@ -63,145 +63,43 @@
       return { day, week, label: `${day}日目 (${weekday})` };
     });
 
+    function emptyMetrics() {
+      return { calls: 0, appos: 0, hearings: 0, proposals: 0, orders: 0, grossProfit: 0 };
+    }
+
     // ---------------------------------------------------------
-    // 初期サンプルデータ生成
+    // 初期データ生成（数値すべて0、名前・役職すべて空白）
     // ---------------------------------------------------------
     function createInitialData() {
-      const memberConfigs = [
-        { id: "m1", name: "佐藤 健太", role: "リーダー", mult: 1.2 },
-        { id: "m2", name: "鈴木 美咲", role: "シニア営業", mult: 1.1 },
-        { id: "m3", name: "高橋 翔太", role: "営業", mult: 1.0 },
-        { id: "m4", name: "田中 愛子", role: "営業", mult: 1.0 },
-        { id: "m5", name: "伊藤 大輔", role: "営業", mult: 0.9 },
-        { id: "m6", name: "渡辺 結衣", role: "新人営業", mult: 0.85 },
-        { id: "m7", name: "山本 拓海", role: "新人営業", mult: 0.85 },
-      ];
-
-      const baseMonthlyTarget = {
-        calls: 600,
-        appos: 18,
-        hearings: 14,
-        proposals: 10,
-        orders: 4,
-        grossProfit: 320,
-      };
-
-      const members = memberConfigs.map((cfg, idx) => {
-        const monthlyTarget = {};
-        PROCESSES.forEach((p) => {
-          monthlyTarget[p.key] = Math.round(baseMonthlyTarget[p.key] * cfg.mult);
-        });
-
-        // 週次目標 (1〜4週は均等配分、5週は端数調整)
+      const members = Array.from({ length: 7 }, (_, idx) => {
         const weeklyTargets = {};
         [1, 2, 3, 4, 5].forEach((w) => {
-          weeklyTargets[w] = {};
-          PROCESSES.forEach((p) => {
-            if (w <= 4) {
-              weeklyTargets[w][p.key] = Math.round((monthlyTarget[p.key] * 0.23) * 10) / 10;
-              if (p.key !== "grossProfit") weeklyTargets[w][p.key] = Math.round(weeklyTargets[w][p.key]);
-            } else {
-              const sum4 = [1, 2, 3, 4].reduce((acc, wk) => acc + weeklyTargets[wk][p.key], 0);
-              weeklyTargets[w][p.key] = Math.max(0, Math.round((monthlyTarget[p.key] - sum4) * 10) / 10);
-            }
-          });
+          weeklyTargets[w] = emptyMetrics();
         });
-
-        // サンプル日次実績 (第1週〜第3週途中まで入力済み)
-        const paceMap = [1.05, 1.02, 0.88, 0.96, 0.72, 0.65, 0.82];
-        const pace = paceMap[idx] || 0.9;
 
         const dailyActuals = {};
         DAYS_IN_MONTH.forEach(({ day }) => {
-          if (day <= 14) {
-            const dailyBaseCalls = Math.round((monthlyTarget.calls / 22) * pace + ((day + idx) % 5 - 2));
-            const appos = (day + idx) % 3 === 0 && pace > 0.7 ? 1 : (day % 4 === 0 ? 1 : 0);
-            const hearings = appos > 0 && (day + idx) % 2 === 0 ? 1 : 0;
-            const proposals = day % 5 === 0 && pace >= 0.85 ? 1 : 0;
-            const orders = (day === 9 || day === 14) && pace >= 0.8 ? 1 : 0;
-            const grossProfit = orders > 0 ? Math.round(monthlyTarget.grossProfit / Math.max(1, monthlyTarget.orders)) : 0;
-
-            dailyActuals[day] = {
-              calls: Math.max(0, dailyBaseCalls),
-              appos,
-              hearings,
-              proposals,
-              orders,
-              grossProfit,
-            };
-          } else {
-            dailyActuals[day] = {
-              calls: 0,
-              appos: 0,
-              hearings: 0,
-              proposals: 0,
-              orders: 0,
-              grossProfit: 0,
-            };
-          }
+          dailyActuals[day] = emptyMetrics();
         });
 
         return {
-          id: cfg.id,
-          name: cfg.name,
-          role: cfg.role,
-          monthlyTarget,
+          id: `m${idx + 1}`,
+          name: "",
+          role: "",
+          monthlyTarget: emptyMetrics(),
           weeklyTargets,
           dailyActuals,
         };
       });
 
-      const knowledge = [
-        {
-          id: "k1",
-          type: "good",
-          author: "佐藤 健太",
-          stage: "テレアポ",
-          title: "受付突破：「今期のコスト見直し担当部署」ではなく「〇〇様はお戻りでしょうか」と指名風に通す",
-          detail: "事前にHPで役員・部長名を確認し、フルネームで取り次ぎ依頼すると受付突破率が22%→38%に向上しました。",
-          date: "第2週 木曜",
-          likes: 5,
-        },
-        {
-          id: "k2",
-          type: "bad",
-          author: "伊藤 大輔",
-          stage: "テレアポ",
-          title: "冒頭でサービス説明を30秒以上話すと即断られる",
-          detail: "機能説明を早口で話してしまい「今は結構です」と切られるケースが多発。15秒以内で相手の課題質問に入るべき。",
-          date: "第2週 金曜",
-          likes: 4,
-        },
-        {
-          id: "k3",
-          type: "good",
-          author: "鈴木 美咲",
-          stage: "ヒアリング・提案",
-          title: "アポ獲得直後の確認メールに「3分で読める事例PDF」を添付すると着席率がほぼ100%になる",
-          detail: "リスケや無断キャンセル防止に効果的。商談冒頭のアイスブレイクもスムーズになります。",
-          date: "第3週 月曜",
-          likes: 6,
-        },
-        {
-          id: "k4",
-          type: "bad",
-          author: "渡辺 結衣",
-          stage: "テレアポ",
-          title: "午前10時〜11時の架電が集中し、午後14時〜16時の決裁者直通時間帯の架電数が減っていた",
-          detail: "午後は事務作業に時間を取られコール数が伸び悩み。14:00〜15:30をチーム全員の集中コールタイムにしたい。",
-          date: "第3週 火曜",
-          likes: 3,
-        },
-      ];
-
       return {
         monthLabel: "2026年12月",
-        currentWeekFocus: 3,
+        currentWeekFocus: 1,
         members,
-        knowledge,
+        knowledge: [],
         weeklyReviewNotes: {
-          1: "第1週は立ち上がり良好。全員コール数の初速は目標達成。",
-          2: "第2週からアポ〜ヒアリングの歩留まりに個人差が出始めている。受付突破トークを全体展開。",
+          1: "",
+          2: "",
           3: "",
           4: "",
           5: "",
@@ -212,8 +110,9 @@
     // ---------------------------------------------------------
     // 計算ヘルパー関数
     // ---------------------------------------------------------
-    function emptyMetrics() {
-      return { calls: 0, appos: 0, hearings: 0, proposals: 0, orders: 0, grossProfit: 0 };
+    function getMemberDisplayName(member, idx) {
+      if (member.name && member.name.trim()) return member.name.trim();
+      return `メンバー${idx + 1}`;
     }
 
     function addMetrics(a, b) {
@@ -360,13 +259,13 @@
         e.target.value = "";
       };
 
-      // データ初期化
+      // データ初期化（すべて0＆空白にリセット）
       const handleResetData = () => {
-        if (window.confirm("すべての数値を初期サンプルデータに戻しますか？（現在の入力は消去されます）")) {
+        if (window.confirm("すべての数値（目標・実績）を0に、名前・役職・メモを空白に初期化しますか？")) {
           const fresh = createInitialData();
           setData(fresh);
           localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
-          showToast("初期データにリセットしました");
+          showToast("すべて0・空白に初期化しました");
         }
       };
 
@@ -375,7 +274,7 @@
         const monthlyTarget = emptyMetrics();
         const monthlyActual = emptyMetrics();
 
-        const memberRows = data.members.map((m) => {
+        const memberRows = data.members.map((m, idx) => {
           const mAct = getMemberMonthlyActual(m);
           PROCESSES.forEach((p) => {
             monthlyTarget[p.key] += Number(m.monthlyTarget[p.key]) || 0;
@@ -383,6 +282,8 @@
           });
           return {
             member: m,
+            index: idx,
+            displayName: getMemberDisplayName(m, idx),
             monthlyActual: mAct,
           };
         });
@@ -402,6 +303,8 @@
           members: prev.members.map((m) => (m.id === memberId ? updater(m) : m)),
         }));
       };
+
+      const activeMemberIndex = data.members.findIndex((m) => m.id === activeTab);
 
       return (
         <div className="min-h-screen flex flex-col">
@@ -463,7 +366,7 @@
                   onClick={handleResetData}
                   className="px-3 py-1.5 bg-slate-800 hover:bg-rose-900/60 text-slate-300 hover:text-rose-200 rounded border border-slate-700 transition"
                 >
-                  サンプル初期化
+                  初期化（0・空白）
                 </button>
               </div>
             </div>
@@ -482,7 +385,7 @@
                     key={m.id}
                     active={activeTab === m.id}
                     onClick={() => setActiveTab(m.id)}
-                    label={m.name}
+                    label={getMemberDisplayName(m, idx)}
                     sub={`#${idx + 1}`}
                   />
                 ))}
@@ -513,9 +416,10 @@
               />
             )}
 
-            {data.members.some((m) => m.id === activeTab) && (
+            {activeMemberIndex !== -1 && (
               <MemberDetailTab
-                member={data.members.find((m) => m.id === activeTab)}
+                member={data.members[activeMemberIndex]}
+                memberIndex={activeMemberIndex}
                 onUpdate={(updater) => updateMember(activeTab, updater)}
                 showToast={showToast}
               />
@@ -690,7 +594,7 @@
             <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <div>
                 <h3 className="text-base font-bold text-slate-800">メンバー7名別 月間実績・目標一覧</h3>
-                <p className="text-xs text-slate-500">メンバー名をクリックすると個人タブ（週次目標設定・デイリー実績入力）へ移動します</p>
+                <p className="text-xs text-slate-500">メンバー名をクリックすると個人タブ（名前・週次目標設定・デイリー実績入力）へ移動します</p>
               </div>
             </div>
 
@@ -707,7 +611,7 @@
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {memberRows.map(({ member, monthlyActual: mAct }) => (
+                  {memberRows.map(({ member, displayName, monthlyActual: mAct }) => (
                     <tr key={member.id} className="hover:bg-indigo-50/40 transition">
                       <td className="py-3 px-4 sticky left-0 bg-white z-10 border-r border-slate-100">
                         <button
@@ -715,9 +619,11 @@
                           className="text-left group"
                         >
                           <div className="font-bold text-indigo-700 group-hover:underline">
-                            {member.name}
+                            {displayName}
                           </div>
-                          <div className="text-[11px] text-slate-400">{member.role}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {member.role ? member.role : "役職未設定"}
+                          </div>
                         </button>
                       </td>
                       {PROCESSES.map((p) => {
@@ -768,12 +674,11 @@
     // ---------------------------------------------------------
     // 2. 個人タブ（月間・週次目標 ＋ デイリー実績加算入力）
     // ---------------------------------------------------------
-    function MemberDetailTab({ member, onUpdate, showToast }) {
+    function MemberDetailTab({ member, memberIndex, onUpdate, showToast }) {
       const [selectedWeekFilter, setSelectedWeekFilter] = useState("all");
 
       const monthlyActual = useMemo(() => getMemberMonthlyActual(member), [member]);
 
-      // 月間目標の変更（同時に週次目標へ自動按分するオプションも用意）
       const handleMonthlyTargetChange = (procKey, val) => {
         const num = Math.max(0, Number(val) || 0);
         onUpdate((prev) => ({
@@ -785,7 +690,6 @@
         }));
       };
 
-      // 月間目標から週次目標（第1〜5週）へ自動配分
       const handleAutoDistributeWeekly = () => {
         onUpdate((prev) => {
           const nextWeekly = { ...prev.weeklyTargets };
@@ -811,7 +715,6 @@
         showToast("月間目標を第1〜5週の週次目標へ自動配分しました");
       };
 
-      // 週次目標の個別編集
       const handleWeeklyTargetChange = (weekNum, procKey, val) => {
         const num = Math.max(0, Number(val) || 0);
         onUpdate((prev) => ({
@@ -826,7 +729,6 @@
         }));
       };
 
-      // デイリー実績の入力（週次実績・月間実績へ自動加算）
       const handleDailyActualChange = (dayNum, procKey, val) => {
         const num = Math.max(0, Number(val) || 0);
         onUpdate((prev) => ({
@@ -852,21 +754,25 @@
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3">
               <div>
-                <label className="block text-[11px] font-bold text-slate-400 mb-0.5">担当者名（編集可）</label>
+                <label className="block text-[11px] font-bold text-slate-400 mb-0.5">
+                  担当者名（#{memberIndex + 1}）
+                </label>
                 <input
                   type="text"
+                  placeholder={`メンバー${memberIndex + 1}の名前を入力`}
                   value={member.name}
                   onChange={(e) => onUpdate((prev) => ({ ...prev, name: e.target.value }))}
-                  className="text-lg font-bold text-slate-900 bg-slate-50 border border-slate-300 rounded-lg px-3 py-1 focus:outline-none focus:border-indigo-500"
+                  className="text-base font-bold text-slate-900 bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-indigo-500 w-52"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-slate-400 mb-0.5">役職・役割</label>
                 <input
                   type="text"
+                  placeholder="例：リーダー / 営業"
                   value={member.role}
                   onChange={(e) => onUpdate((prev) => ({ ...prev, role: e.target.value }))}
-                  className="text-sm font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-indigo-500"
+                  className="text-sm font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 focus:outline-none focus:border-indigo-500 w-44"
                 />
               </div>
             </div>
@@ -911,8 +817,8 @@
                         <input
                           type="number"
                           min="0"
-                          step={p.key === "grossProfit" ? "1" : "1"}
-                          value={member.monthlyTarget[p.key]}
+                          value={member.monthlyTarget[p.key] === 0 ? "" : member.monthlyTarget[p.key]}
+                          placeholder="0"
                           onChange={(e) => handleMonthlyTargetChange(p.key, e.target.value)}
                           className="w-24 text-right font-bold text-slate-900 bg-indigo-50/50 border border-indigo-200 rounded px-2 py-1 focus:outline-none focus:border-indigo-500"
                         />
@@ -954,7 +860,7 @@
             <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50">
               <h3 className="text-sm font-bold text-slate-800">2. 週次目標・週次実績進捗（第1週〜第5週）</h3>
               <p className="text-xs text-slate-500">
-                各週の目標枠を直接編集できます。右側の実績値は該当週のデイリー入力が自動加算されます。
+                各週の目標枠を直接編集できます。左側の実績値は該当週のデイリー入力が自動加算されます。
               </p>
             </div>
 
@@ -993,7 +899,8 @@
                                 <input
                                   type="number"
                                   min="0"
-                                  value={tgt}
+                                  value={tgt === 0 ? "" : tgt}
+                                  placeholder="0"
                                   onChange={(e) => handleWeeklyTargetChange(wObj.week, p.key, e.target.value)}
                                   className="w-16 text-right font-semibold text-indigo-800 bg-indigo-50/60 border border-indigo-200 rounded px-1.5 py-0.5 text-xs focus:outline-none focus:border-indigo-500"
                                   title={`${wObj.label}の${p.label}目標`}
@@ -1111,10 +1018,15 @@
       const [searchQuery, setSearchQuery] = useState("");
 
       const [type, setType] = useState("good");
-      const [author, setAuthor] = useState(data.members[0]?.name || "");
+      const [author, setAuthor] = useState("");
       const [stage, setStage] = useState("テレアポ");
       const [title, setTitle] = useState("");
       const [detail, setDetail] = useState("");
+
+      const memberOptions = useMemo(
+        () => data.members.map((m, idx) => getMemberDisplayName(m, idx)),
+        [data.members]
+      );
 
       const handleSubmit = (e) => {
         e.preventDefault();
@@ -1122,7 +1034,7 @@
         onAddKnowledge({
           id: "k_" + Date.now(),
           type,
-          author: author || "メンバー",
+          author: author || memberOptions[0] || "メンバー1",
           stage,
           title: title.trim(),
           detail: detail.trim(),
@@ -1191,13 +1103,13 @@
                 <div>
                   <label className="block text-xs font-bold text-slate-600 mb-1">投稿者</label>
                   <select
-                    value={author}
+                    value={author || memberOptions[0] || ""}
                     onChange={(e) => setAuthor(e.target.value)}
                     className="w-full text-sm border border-slate-300 rounded-lg px-2.5 py-2 bg-white focus:outline-none focus:border-indigo-500"
                   >
-                    {data.members.map((m) => (
-                      <option key={m.id} value={m.name}>
-                        {m.name}
+                    {memberOptions.map((name, idx) => (
+                      <option key={idx} value={name}>
+                        {name}
                       </option>
                     ))}
                   </select>
@@ -1292,7 +1204,7 @@
 
             {filteredList.length === 0 ? (
               <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-400 text-sm">
-                該当するナレッジがまだありません。
+                ナレッジがまだ登録されていません。左のフォームから追加できます。
               </div>
             ) : (
               <div className="space-y-3">
@@ -1360,12 +1272,12 @@
     // 4. 週次分析・振り返りレポートタブ
     // ---------------------------------------------------------
     function WeeklyAnalysisTab({ data, onChangeWeekFocus, onUpdateNote, onSelectMember, showToast }) {
-      const targetWeek = data.currentWeekFocus || 3;
-      const [analysisMode, setAnalysisMode] = useState("cumulative"); // cumulative: 第1〜targetWeek累計 / single: 単週のみ
+      const targetWeek = data.currentWeekFocus || 1;
+      const [analysisMode, setAnalysisMode] = useState("cumulative");
 
-      // メンバーごとの週次遅れ・ボトルネック自動分析
       const memberAnalysis = useMemo(() => {
-        return data.members.map((m) => {
+        return data.members.map((m, idx) => {
+          const displayName = getMemberDisplayName(m, idx);
           let actual = emptyMetrics();
           let target = emptyMetrics();
 
@@ -1380,30 +1292,35 @@
 
           const rates = {};
           const diffs = {};
+          let hasAnyTarget = false;
           PROCESSES.forEach((p) => {
+            if ((target[p.key] || 0) > 0) hasAnyTarget = true;
             rates[p.key] = calcRate(actual[p.key], target[p.key]);
             diffs[p.key] = Math.round((actual[p.key] - target[p.key]) * 10) / 10;
           });
 
-          // ボトルネック自動診断ロジック
           const delayedProcs = PROCESSES.filter((p) => rates[p.key] < 85 && target[p.key] > 0);
           let status = "順調";
-          let statusLevel = "ok"; // ok | warn | danger
+          let statusLevel = "ok";
           let diagnosis = "主要プロセスは週次目標ペース通り順調に推移しています。";
 
-          if (rates.calls < 80) {
+          if (!hasAnyTarget) {
+            status = "目標未設定";
+            statusLevel = "neutral";
+            diagnosis = "個人タブから月間目標・週次目標を設定すると進捗判定が行われます。";
+          } else if (rates.calls < 80 && target.calls > 0) {
             status = "行動量不足";
             statusLevel = "danger";
             diagnosis = `コール数が目標比 ${rates.calls.toFixed(1)}%（${diffs.calls}件）と遅れています。まず架電時間の確保が必要です。`;
-          } else if (rates.appos < 80) {
+          } else if (rates.appos < 80 && target.appos > 0) {
             status = "アポ転換遅れ";
             statusLevel = "danger";
             diagnosis = `コール量は確保できていますがアポ数が ${rates.appos.toFixed(1)}%（${diffs.appos}件）と低迷。トークスクリプト・リスト見直しが必要です。`;
-          } else if (rates.hearings < 80 || rates.proposals < 80) {
+          } else if ((rates.hearings < 80 && target.hearings > 0) || (rates.proposals < 80 && target.proposals > 0)) {
             status = "商談化・提案遅れ";
             statusLevel = "warn";
             diagnosis = `アポ獲得後のヒアリング〜提案化（提案達成率 ${rates.proposals.toFixed(1)}%）に滞留が見られます。`;
-          } else if (rates.orders < 80 || rates.grossProfit < 80) {
+          } else if ((rates.orders < 80 && target.orders > 0) || (rates.grossProfit < 80 && target.grossProfit > 0)) {
             status = "受注・粗利未達";
             statusLevel = "warn";
             diagnosis = `提案数は出ていますが受注・粗利（粗利達成率 ${rates.grossProfit.toFixed(1)}%）が後ろ倒しになっています。クロージング支援が必要です。`;
@@ -1413,12 +1330,12 @@
             diagnosis = `${delayedProcs.map((d) => d.short).join("・")}にわずかな遅れがあります。今週中のリカバリー圏内です。`;
           }
 
-          // 総合スコア（遅れ順位ソート用）
           const avgRate =
             PROCESSES.reduce((acc, p) => acc + Math.min(120, rates[p.key]), 0) / PROCESSES.length;
 
           return {
             member: m,
+            displayName,
             actual,
             target,
             rates,
@@ -1431,7 +1348,6 @@
         }).sort((a, b) => a.avgRate - b.avgRate);
       }, [data.members, targetWeek, analysisMode]);
 
-      // チャット貼付用の振り返りレポート自動生成
       const generatedReportText = useMemo(() => {
         const scopeLabel =
           analysisMode === "cumulative" ? `第1週〜第${targetWeek}週 累計` : `第${targetWeek}週 単週`;
@@ -1461,7 +1377,7 @@
         lines.push("■ メンバー別進捗・フォロー優先度順");
         memberAnalysis.forEach((row, i) => {
           lines.push(
-            `${i + 1}. ${row.member.name}【${row.status}】コール:${row.rates.calls.toFixed(0)}% / アポ:${row.rates.appos.toFixed(0)}% / 提案:${row.rates.proposals.toFixed(0)}% / 粗利:${row.rates.grossProfit.toFixed(0)}%`
+            `${i + 1}. ${row.displayName}【${row.status}】コール:${row.rates.calls.toFixed(0)}% / アポ:${row.rates.appos.toFixed(0)}% / 提案:${row.rates.proposals.toFixed(0)}% / 粗利:${row.rates.grossProfit.toFixed(0)}%`
           );
           lines.push(`   → ${row.diagnosis}`);
         });
@@ -1569,6 +1485,7 @@
                     let badgeCls = "bg-emerald-100 text-emerald-800";
                     if (row.statusLevel === "danger") badgeCls = "bg-rose-100 text-rose-800";
                     else if (row.statusLevel === "warn") badgeCls = "bg-amber-100 text-amber-800";
+                    else if (row.statusLevel === "neutral") badgeCls = "bg-slate-100 text-slate-600";
 
                     return (
                       <tr key={row.member.id} className="hover:bg-slate-50">
@@ -1577,7 +1494,7 @@
                             onClick={() => onSelectMember(row.member.id)}
                             className="font-bold text-indigo-700 hover:underline block text-left"
                           >
-                            {row.member.name}
+                            {row.displayName}
                           </button>
                           <span className={`inline-block mt-1 px-2 py-0.5 rounded text-[11px] font-bold ${badgeCls}`}>
                             {row.status}
@@ -1626,7 +1543,7 @@
                 rows="8"
                 value={data.weeklyReviewNotes?.[targetWeek] || ""}
                 onChange={(e) => onUpdateNote(targetWeek, e.target.value)}
-                placeholder="例：・伊藤と渡辺は午前中の架電枠を30分増やし、コール数リカバリーを図る&#10;・佐藤の受付突破トークを朝会で共有し、全体のアポ率底上げを行う"
+                placeholder="週次の振り返りや来週のアクションを自由に記入してください"
                 className="flex-1 w-full text-sm border border-slate-300 rounded-lg p-3 focus:outline-none focus:border-indigo-500 leading-relaxed"
               />
             </div>
